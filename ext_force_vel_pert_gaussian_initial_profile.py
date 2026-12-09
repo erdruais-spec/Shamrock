@@ -3,6 +3,7 @@
 velocity perturbation accroding to Hermite polynomial in z
 Goal : study evolution of the modes in homogene system in x and y and gaussian density / linear force in z (vertical disc potential)
 ========================
+Modif pour tester l'export vers github
 
 """
 
