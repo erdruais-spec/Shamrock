@@ -1,9 +1,8 @@
 """
 3D box with gaussian density in z with PBC in x, y and z.
-velocity perturbation accroding to Hermite polynomial in z
-Goal : study evolution of the modes in homogene system in x and y and gaussian density / linear force in z (vertical disc potential)
+velocity perturbation according to Hermite polynomial in z
+Goal : study evolution of the modes in homogeneous system in x and y and gaussian density / linear force in z (vertical disc potential)
 ========================
-Modif pour tester l'export vers github
 
 """
 
@@ -15,16 +14,8 @@ Modif pour tester l'export vers github
 import json
 import os
 
-import matplotlib as mpl
-import matplotlib.colors as mcolors
-import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib import cm
-from matplotlib.animation import PillowWriter
-from matplotlib.lines import Line2D
-from scipy.linalg import solve_banded
 from scipy.special import erfinv
-from math import factorial
 from numpy.polynomial.hermite_e import hermeval
 import shamrock
 from shamrock import NeighCacheStrategy
@@ -60,7 +51,6 @@ codeu = shamrock.UnitSystem(
 )
 ucte = shamrock.Constants(codeu)
 G = ucte.G()
-c = ucte.c()
 print("G =", G)
 
 # star / disc parameters        # the potential added is a vertical disc potential for a central mass M, given the box is at mean distance R0 from the star, the vertical acceleration is az = -G*M*z/((R0^2 + z^2)^(3/2)), the gap from the formula used here az = -G*M*z/(R0^2*(R0^2 + z^2)^(1/2)) is of the order of z^2/R0^2 \ sim 1e-3 for H/R0 = 0.005
@@ -71,46 +61,46 @@ H_r_0 = 0.005
 # Box
 rho_i = 1e-6    # Initial density
 # gamma = 1.4     # Adiabatic index - inutile quand EOS isotherme
-H = H_r_0 * R0         # Hauteur caractéristique, est entendu que la boîte se situe à r=1 dans un disque de h/r=0.05
+H = H_r_0 * R0         # Hauteur caractéristique, est entendu que la boîte se situe à r = 3 UA dans un disque de h/r = 0.005
 box_H_count = 6  # Number of H in the box height, the box spans from -box to +box in z
 box = box_H_count * H
+
+eps = {1: 0.02, 3: 0.01}                 # amplitude de chaque mode de Hermite (en densité), on préfère les modes impairs La relaxation parasite part d'un état symétrique en z, donc elle ne peut exciter que des modes pairs (2, 4, …). Les modes impairs n'en reçoivent qu'une part, par couplage non linéaire, et restent propres. En plus, le mode 1 est un test exact du code : c'est le mouvement du centre de masse. SPH conserve exactement la quantité de mouvement (les forces de pression internes s'annulent deux à deux), donc z_cm'' = −Ω²·z_cm exactement, à la correction anharmonique d'environ 10⁻³ près. ã₁ doit suivre 0,02·sin(Ω(t − t₀)) presque parfaitement.
 vel_pert = True  # si True, penser à remplir le tableau eps avec les amplitudes des modes densité (même si la perturbation est injectée en vitesse)
 cs = H * np.sqrt(G * central_mass / (R0**3))        # soundspeed, derived from the vertical hydrostatic equilibrium in a disc with scale height H at radius R0 around a central mass M
 T = 2 * np.pi * H / cs         # Keplerian orbital period at radius R0, derived from the soundspeed and scale height
 gaussian_density = True     # if True, the base density is gaussian in z
 triangle_density = False    # if True, the base density is triangular in z, with a maximum at z=0 and 0 density at z=+-2H
                             # if both gaussian_density and triangle_density are False, the base density is uniform in z
-initial_convergence_to_equilibrium_time_in_T = 0  # if not 0, the initial velocity field is set to 0 every small time evolution, so that the system can reequilibrate without introducing spurious velocity perturbations, particularly important if we want to observe the evolution of the system under a small perturbation in speed (below those spurious perturbations)
+initial_convergence_to_equilibrium_time_in_T = 2  # if not 0, the initial velocity field is set to 0 every small time evolution, so that the system can reequilibrate without introducing spurious velocity perturbations, particularly important if we want to observe the evolution of the system under a small perturbation in speed (below those spurious perturbations)
 iniT = initial_convergence_to_equilibrium_time_in_T # pour que la condition soit moins lourde à écrire dans le nom du dossier de sauvegarde
-print("&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&")
-print("T=", T)
-print("&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&")
 # Resolution (\propto "lattice size with dr=1") + RATIO OF BOX SIZE IN Z VS X/Y !!!!!!
-lx = 12 # 12 by defaut 
-ly = 12 # 12 by defaut 
-lz = 72 # 72 by defaut 
+lz = int(os.environ.get("LZ", 72))       # 72 if la variable d'environnement LZ is not set
+lx = int(lz / 4) # 12 by defaut 
+ly = int(lz / 4) # 12 by defaut 
 Npart = lx * ly * lz  # number of particles, by default 12*12*72 = 10368
+print(f"######## lz = {lz}, Npart = {lx * ly * lz}")
 
-N_analysis = 50  # number of analysis to do during the simulation, by default int(10 * 2 pi), roughly 10 orbits at R0
-save_dump_every = 20  # save a dump every save_dump_every analyses, by default 6
+N_analysis = 20  # number of analysis to do during the simulation, by default int(10 * 2 pi), roughly 10 orbits at R0
+save_dump_every = 10  # save a dump every save_dump_every analyses, by default 6
 dt_analysis_in_T = 1.0 / 10.0  # time between two analysis plots, by default 1/10
 tend = N_analysis * dt_analysis_in_T * T + 1e-5 # by default, correspond by default to 10 orbits at R0
 do_on_the_fly_analysis = False  # spare time and space if shamrock analysis is not wanted. Ne reste que les profils de densité et vitesse en z, qui sont sauvegardés dans des fichiers json et les tracers de barycentre, ..., grandeurs globales
 
 # Scheduler
-scheduler_split_val = int(1e9)
+scheduler_split_val = int(1e7)
 scheduler_merge_val = 1
 
 # Artificial viscosity
+viscosity_type = "None"  # "constant" or "varying" or "none"
+
 av_alpha_min = 0.0
 av_alpha_max = 1
 av_sigma_decay = 0.1
 
 vel_dissipation_eta = 0.00000001 # 5.0
 
-constant_viscosity = True
-if constant_viscosity:
-    alpha_AV = 0.00001 # strong coef of visc so the discrepancy from eq will be damped quickly
+alpha_AV = 0.00001 
 alpha_u = 0.00001
 beta_AV = 0.00002
 
@@ -118,7 +108,9 @@ C_cour = 0.3
 C_force = 0.25
 
 # Output folders
-sim_folder = f"_to_trash/3D_box_PBC/{'vel_pert' if vel_pert else '_no_vel_pert'}{'_initial_relaxation' if iniT>0 else '_no_initial_relaxation'}_{Npart}_{lz}/"
+eps_tag = "_".join(f"{k}-{v}" for k, v in eps.items())          # "1-0.02_3-0.01"
+density_tag = "gauss" if gaussian_density else ("triangle" if triangle_density else "uniform")
+sim_folder = f"_to_trash/3D_box_PBC_{density_tag}/relax_{iniT}T_lz_{lz}/eps_{eps_tag}/"
 
 dump_folder = sim_folder + "dump/"          # so here "...sink_{Npart}/dump/"
 analysis_folder = sim_folder + "analysis/"  # so here "...{Npart}/analysis/"
@@ -134,12 +126,10 @@ if shamrock.sys.world_rank() == 0:
     os.makedirs(plot_folder, exist_ok=True)
     os.makedirs(vtk_folder, exist_ok=True)
 
-# Test of basic functions
-test_basic_functions = True  # Test some basic functions of the shamrock API
 
-# Plotting
-cmap = "plasma"
-dpi = 250
+# Test of basic functions
+test_basic_functions = False  # Test some basic functions of the shamrock API
+
 
 # %%
 # Derived physical scales and lattice geometry
@@ -167,7 +157,7 @@ Lx = xM - xm
 Ly = yM - ym
 Lz = zM - zm
 
-# remarque sur les dimensions pas défaut de la boîte
+# remarque sur les dimensions pas défaut de la boîte : pour lx = ly = 12 et lz = 72
 #           formule	        valeur(au)	valeur(H)   valeur(a=2dr)   avec a la distance entre deux plus proches voisins à l'initialisation
 # L_x	    2·lx·dr	        0,1225 au	2,45	    12,0
 # L_y	    √3·ly·dr	    0,1061 au	2,12	    10,4
@@ -183,9 +173,31 @@ totmass = rho_i * vol_b
 print("#######################")
 print("Total mass :", totmass)
 
-pmass = -1
 
-# %%
+# %% USEFUL FUNCTIONS
+#------------------------------------------------#
+###### Relaxation of the system from the initial state (equilibirum of the continuous system) to the SPH equilibrium (discrete system)
+
+def initial_relaxation(T, initial_convergence_to_equilibrium_time_in_T = 5, dt_check = 0.01 * T):
+    """Zero the velocities at each kinetic-energy maximum; stop at the first reset after `duration`."""
+    duration = initial_convergence_to_equilibrium_time_in_T * T
+    t_end = model.get_time() + duration
+    E_old = 0.0
+    while True:
+        model.evolve_until(model.get_time() + dt_check)
+        E_new = shamrock.model_sph.analysisEnergyKinetic(model=model).get_kinetic_energy()
+        print(f"relaxation: t = {model.get_time():.3f} / {t_end:.3f}, Ekin = {E_new:.3e}")
+        if E_new < E_old:          # a maximum has just been passed
+            model.set_field_value_lambda_f64_3("vxyz", lambda r: (0, 0, 0))
+            E_old = 0.0
+            if model.get_time() >= t_end:
+                break
+        else:
+            E_old = E_new
+
+#------------------------------------------------#
+
+
 #------------------------------------------------#
 ###### Initial conditions
 
@@ -221,35 +233,6 @@ def load_data_from_json(filename, key):
     values = [d[key] for d in data]
     return t, values
 
-
-def get_max_rho():
-    pmass = model.get_particle_mass()
-    hfact = model.get_hfact()
-    dic = ctx.collect_data()    # COLECTER POSITIONS, VITESSES (AUTRE ?) DES PARTICULES !!!!!!!!
-    hpart = dic["hpart"]
-    rho = pmass * (hfact / np.array(hpart)) ** 3
-    to_dens = codeu.to("kg") * codeu.to("m") ** -3
-    return rho.max() * to_dens
-
-
-def get_max_v():
-    dic = ctx.collect_data()
-    v = dic["vxyz"]
-    vnorms = np.linalg.norm(v, axis=1)
-    return vnorms.max()
-
-def profile_rho_z_histo():
-
-    nbins_z = 30
-    z_edges = np.linspace(zm, zM, nbins_z + 1)
-    area    = (xM - xm) * (yM - ym)
-    dz      = z_edges[1] - z_edges[0]
-
-    dic = ctx.collect_data()    # dictionnaire contenant notamment les positions des particules ; ctx.collect_data() récupère les infos sur les particules SPH
-    z_partics = dic["xyz"][:, 2]        # pour chaque particule, on récupère la coordonnée z
-    counts, _ = np.histogram(z_partics, bins=z_edges)   # on compte combien de particules se trouvent dans chaque tranche (entre z_edges[i] et z_edges[i+1]), le _ aurait ici contenu les frontières des intervalles
-    return 0.5 * (z_edges[1:] + z_edges[:-1]), counts * model.get_particle_mass() / (area * dz) # à l'altitude z=0.5*(z_edges[i]+z_edges[i+1]), on a une densité de masse rho = (nombre de particules dans l'intervalle)*masse_particule/(volume de l'intervalle) = counts[i]*pmass/(area*dz)
-
 def profile_rho_z():    # avec hpart cette fois, donc on bénificie d'une meilleure précision puisque l'estimation de la densité est faite par SPH et pas par histogramme (on bénificie de la précision de la fonction noyau utilisée)
     pmass = model.get_particle_mass()
     dic = ctx.collect_data()
@@ -265,13 +248,6 @@ def profile_vel():
     vypart = dic["vxyz"][:, 1]
     return vxpart, vypart, vzpart   # Renvoie 3 listes correspondant aux trois composantes cartésiennes de la vitesse
 # %%
-###### PLOT
-# ------------------------------------------
-
-
-
-
-# %%
 #------------------------------------------------#
 ###### CONTEXT, PATCH, MODEL = SETUP
 
@@ -284,12 +260,12 @@ model = shamrock.get_Model_SPH(context=ctx, vector_type="f64_3", sph_kernel="M6"
 
 
 def setup_model():
-    global bmin, bmax
-
     cfg = model.gen_default_config()
-    if constant_viscosity:
+    if viscosity_type == "constant":
         cfg.set_artif_viscosity_ConstantDisc(alpha_u=alpha_u, alpha_AV=alpha_AV, beta_AV=beta_AV)
-    if not constant_viscosity:
+    elif viscosity_type == "none"   :
+        cfg.set_artif_viscosity_None()
+    else :
         cfg.set_artif_viscosity_VaryingCD10(
             alpha_min=av_alpha_min,
             alpha_max=av_alpha_max,
@@ -350,47 +326,14 @@ def setup_model():
 
         model.set_field_value_lambda_f64("hpart", h_triangle) 
 
-    # 3 façons d'atténuer le bruit aux premiers temps de la simulation:
-    #   - mettre de la dissipation du champ de vitesse pendant un certains temps, puis l'enlever avant de mettre la perturbation de vitesse qu'on veut étudier (mais je ne suis pas sûr du bon coefficient, on cherche surement le régime apériodique critique, mais il n'a pas de raison d'être le même à toutes les altitudes, donc pour optimiser il faudrait surement un coefficient de dissipation variable en z, mais je ne sais pas comment le faire)
-    #   - mettre le champ de vitesse à 0 tous les un certain temps, mais à nouveau l'optimisation semble difficile, le temps de remise à 0 optimale dépendant surement de z aussi,
-    #   - mettre le champ de vitesse à 0 à chaque fois que l'on passe par un maximum d'énergie cinétique (méthode proposée par Claude), il faut alors choisir un intervalle de temps pour vérifier la valeur de l'énergie cinétique. Et se rappeler qu'un maximum global ne signifie pas un maximum local à toutes les amplitudes.
-    # C'est cette troisième méthode que l'on va esasyer d'implémenter
-
-    # remarques de Clause sur ces trois remarques :Tu dis que le bon coefficient ou le bon intervalle dépendrait de l'altitude. C'est une image naturelle, mais trompeuse : les modes ne sont pas locaux. Chaque mode n est une oscillation globale de tout le disque, à une seule fréquence √n·Ω, la même à toutes les altitudes. Il n'y a donc pas de temps d'amortissement « par altitude », seulement un par mode.
-    # Pour la dissipation de vitesse, un η constant suffit. Un oscillateur de pulsation ω est amorti de façon critique pour η = 2ω, donc η ≈ 2Ω amortit tous les modes en quelques 1/Ω. Le vrai problème de cette méthode, c'est qu'on ne peut probablement pas la couper en cours de run, d'où le choix de la remise à zéro.
-    # Pour la remise à zéro aux maxima, ta remarque est juste : un maximum de l'énergie totale est surtout celui du mode dominant. Mais les cycles successifs traitent ensuite les modes suivants. C'est le principe des méthodes de relaxation de type FIRE.
-
-    if initial_convergence_to_equilibrium_time_in_T != 0:
-        T_check_kinetic_energy = 0.01 * T  
-        N_check = int(initial_convergence_to_equilibrium_time_in_T * T / T_check_kinetic_energy)    # number of times the kinetic energy is checked during the initial convergence to equilibrium, if it decreases, then the velocity field is set to 0
-        t_init = model.get_time()
-        E_kin_old = shamrock.model_sph.analysisEnergyKinetic(model=model).get_kinetic_energy()
-        
-        for k in range(N_check):
-            model.evolve_until(t_init + k * T_check_kinetic_energy)
-            E_kin_new = shamrock.model_sph.analysisEnergyKinetic(model=model).get_kinetic_energy()
-            if E_kin_new < E_kin_old:   # si l'énergie cinétique redescend, c'est qu'on est passé par un maximum, donc on remet le champ de vitesse à 0
-                model.set_field_value_lambda_f64_3("vxyz", lambda r: (0, 0, 0))   # SET A VELOCITY FIELD !!!!!!!!
-                E_kin_old = 0
-            else:
-                E_kin_old = E_kin_new
-        if E_kin_old != 0:
-            model.evolve_until(model.get_time() + T_check_kinetic_energy)
-            E_kin_new = shamrock.model_sph.analysisEnergyKinetic(model=model).get_kinetic_energy()
-            while E_kin_new > E_kin_old:   # si l'énergie cinétique redescend, c'est qu'on est passé par un maximum, donc on remet le champ de vitesse à 0
-                E_kin_old = E_kin_new
-                model.evolve_until(model.get_time() + T_check_kinetic_energy)
-                E_kin_new = shamrock.model_sph.analysisEnergyKinetic(model=model).get_kinetic_energy()  # TODO à checker + vérifier + finir
-            model.set_field_value_lambda_f64_3("vxyz", lambda r: (0, 0, 0))
-
-    eps = {0: 0.0}  # default value, will be overwritten if vel_pert is True
-    t0 = model.get_time()  # default value, will be overwritten if vel_pert is True
+    if initial_convergence_to_equilibrium_time_in_T > 0:
+        initial_relaxation(T, initial_convergence_to_equilibrium_time_in_T = initial_convergence_to_equilibrium_time_in_T, dt_check = 0.01 * T)
+    
 
     if vel_pert:
 
         # put the density modes here with small amplitude {mode_number: small_amplitude}
-        eps = {1: 0.02, 3: 0.01}                 # amplitude de chaque mode de Hermite (en densité), on préfère les modes impairs La relaxation parasite part d'un état symétrique en z, donc elle ne peut exciter que des modes pairs (2, 4, …). Les modes impairs n'en reçoivent qu'une part, par couplage non linéaire, et restent propres. En plus, le mode 1 est un test exact du code : c'est le mouvement du centre de masse. SPH conserve exactement la quantité de mouvement (les forces de pression internes s'annulent deux à deux), donc z_cm'' = −Ω²·z_cm exactement, à la correction anharmonique d'environ 10⁻³ près. ã₁ doit suivre 0,02·sin(Ω(t − t₀)) presque parfaitement.
-        t0 = model.get_time()
+        
 
         def pert_func(r):
             x, y, z = r
@@ -401,10 +344,7 @@ def setup_model():
         
         model.set_field_value_lambda_f64_3("vxyz", pert_func)   # SET A VELOCITY FIELD !!!!!!!
     
-    save_analysis_data("perturbation.json", "perturbation",{"t0": t0, "eps": {str(k): v for k, v in eps.items()}}, 0) 
-    
-    save_profile_rho_z(0)   # vérifier l'état du système, éventuellement juste après relaxation + perturbation en vitesse
-    save_profile_vel(0)     # bien penser à vérifier le temps t0 du nouveau départ dans l'analyse post traitement
+    save_profiles(0)   # vérifier l'état du système, éventuellement juste après relaxation + perturbation en vitesse
 
 # %%
 #------------------------------------------------#
@@ -424,21 +364,20 @@ def save_analysis_data(filename, key, value, ianalysis):
             data = {key: []}
         data[key] = data[key][:ianalysis]   # On jette tout ce qu'il y a après ianalysis puis on append, de cette façon si le script est repris à partir d'un dump, on ne garde que les analyses jusqu'à ianalysis et on écrase les suivantes, pour que les indices ianalysis restent cohérents.
         data[key].append({"t": model.get_time(), key: value})
-        with open(filepath, "w") as f:
+        tmp = filepath + ".tmp"
+        with open(tmp, "w") as f:
             json.dump(data, f, indent=4)
+        os.replace(tmp, filepath)       # idée de Claude, on appelle ça écriture atomique, ça permet d'éviter d'avoir un fichier corrompu si le programme est interrompu pendant l'écriture du fichier ou si l'utilisateur essaie de lire le fichier pendant l'écriture, on écrit dans un fichier temporaire puis on remplace l'ancien fichier par le nouveau, c'est atomique donc soit l'ancien fichier est là, soit le nouveau est là, jamais un fichier corrompu
 
-def save_profile_rho_z_histo(ianalysis):  # enregistre dans un json le profil de densité en z
-    z, rho = profile_rho_z_histo()
-    save_analysis_data("rho_profile_z_histo.json", "rho_profile_z", {"z": z.tolist(), "rho": rho.tolist()}, ianalysis)    # .tolist convertit un np.array en liste (pour pouvoir le sérialiser en json)
-
-def save_profile_rho_z(ianalysis):  # enregistre dans un json le profil de densité en z
-    z, rho, = profile_rho_z()
-    save_analysis_data("rho_profile_z.json", "rho_profile_z", {"z": z.tolist(), "rho": rho.tolist()}, ianalysis)    # 
-
-def save_profile_vel(ianalysis):  # enregistre dans un json le profil de vitesse en z
-    vx, vy, vz = profile_vel()
-    save_analysis_data("vel_profile.json", "vel_profile", {"vx": vx.tolist(), "vy": vy.tolist(), "vz": vz.tolist()}, ianalysis)    # 
-
+def save_profiles(ianalysis):
+    """Save the particle data of one snapshot in its own .npz file."""
+    dic = ctx.collect_data()                      # one call: z and v of the same particles, same order
+    if shamrock.sys.world_rank() == 0:
+        hpart = np.asarray(dic["hpart"])
+        rho = model.get_particle_mass() * (model.get_hfact() / hpart) ** 3   # code units
+        tmp = os.path.join(analysis_folder, "tmp_snapshot.npz")
+        np.savez(tmp, t=model.get_time(), z=dic["xyz"][:, 2], vxyz=dic["vxyz"], hpart=hpart, rho=rho)
+        os.replace(tmp, os.path.join(analysis_folder, f"profiles_{ianalysis:05}.npz"))
 
 print("Try to load analysis modules")   # loading analysis modules...
 from shamrock.utils.analysis import (
@@ -631,9 +570,6 @@ def analysis(ianalysis, do_on_the_fly_analysis=True):
     save_analysis_data("potential_energy.json", "potential_energy", potential_energy, ianalysis)
     save_analysis_data("kinetic_energy.json", "kinetic_energy", kinetic_energy, ianalysis)
 
-    sinks = model.get_sinks() # unsued here, but should one wants to add sinks...
-    save_analysis_data("sinks.json", "sinks", sinks, ianalysis)
-
 
     if do_on_the_fly_analysis:        # temporaire, je le laisse si jamais je veux copier à nouveau le dictionnaire d'analyse du script run_R1_disc_sink.py
         for module_name in list_of_used_modules:
@@ -680,15 +616,22 @@ def get_last_dump():
 # Run simulation
 # ------------------------------------------
 
+run_info_path = os.path.join(analysis_folder, "run_info.json")
 i_dump_last_dump = get_last_dump()
 
 if i_dump_last_dump is not None:
     model.load_from_dump(get_dump_name(i_dump_last_dump))    # load the last dump if it exists, in this case the simulation will resume from the last dump found
+    with open(run_info_path, "r") as f:
+        t0 = json.load(f)["t0"]  # get the duration of the perturbation applied to the system initially
 else:       # if no dump is found, the simulation will start from scratch, and the disc will be generated from the parameters defined above
     i_dump_last_dump = 0
     setup_model()
-
-pmass = model.get_particle_mass()
+    t0 = model.get_time()  # get the current time of the simulation, will be used to compute the times of the next analyses
+    if shamrock.sys.world_rank() == 0:   
+        run_info = {"lz": lz, "Npart": Npart, "H": H, "cs": cs, "Omega": cs / H, "T": T,"relaxation_time_in_T": iniT, "t0": t0,"eps": {str(k): v for k, v in eps.items()}}
+        with open(run_info_path, "w") as f:
+            json.dump(run_info, f, indent=4)
+    model.dump(get_dump_name(0))
 
 i_dump = i_dump_last_dump
 
@@ -697,10 +640,9 @@ model.solver_logs_reset_cumulated_step_time()
 model.solver_logs_reset_step_count()
 # @@@ ... and another for the number of steps done since the last reset.
 # @@@ Combination of the 2 allows to compute the average time per step since the last reset.
-t0 = model.get_time()  # get the current time of the simulation
+
 tdumps = [t0 + i * T * dt_analysis_in_T for i in range(i_dump_last_dump + 1, N_analysis + 1)]
 
-tdumps = [t for t in tdumps if t > t0]  # remove the times that are already passed, helpul particularly convenient when the initial convergence to equilibrium time is not 0 !
 
 print("tstart = {}".format(t0))
 
@@ -723,34 +665,10 @@ for t in tdumps:  # loop over the list of times to dump the simulation state
 
     
     analysis(i_dump, do_on_the_fly_analysis)  # do the analysis of the current state of the simulation
-    save_profile_rho_z(i_dump)  # save the profile of density in z to a json file
-    save_profile_vel(i_dump)  # save the profile of velocity in z to a json file
+    save_profiles(i_dump)  # save the profile of density in z to a npz file
 #------------------------------------------------#
 ###### PLOT GENERATION (.png)
 if do_on_the_fly_analysis:
     for module_name in list_of_used_modules:
         render_modules_dic[module_name].render_all(**render_args_dic[module_name])
 #------------------------------------------------#
-
-
-
-# Autres remarques de Claude, à garder pour l'écriture du résumé
-# 3. Le système sera-t-il assez propre sans run témoin ?
-
-# Pour ce run, avec les modes 1 et 3, très probablement oui, et pour une raison de symétrie plus que de relaxation : le bruit résiduel est pair, tes signaux sont impairs.
-
-# Mieux encore, ce run se diagnostique lui-même. Tu n'as pas perturbé les modes pairs, donc ã₂ et ã₄ après t₀ mesurent directement le bruit résiduel après relaxation. Si ã₂ fluctue de moins de 10⁻³ environ, tu pourras perturber le mode 2 avec ε₂ ≈ 0,01 dans un prochain run, sans run témoin.
-
-# 4. Le run témoin : oui, c'est bien l'argument
-
-# Le raisonnement exact est un peu plus fin que « le problème est linéaire ». On a :
-
-# trajectoire perturbée = trajectoire de référence + ε × réponse linéaire + O(ε²).
-
-# Il suffit d'être linéaire en ε autour de la trajectoire de référence. Peu importe que la référence elle-même oscille de façon non linéaire. La différence ã_n(perturbé) − ã_n(témoin) isole alors la réponse à ta perturbation.
-
-# Trois réserves :
-
-# Ce n'est pas tout à fait la réponse autour de l'équilibre. C'est la réponse autour d'une référence qui oscille, avec une erreur relative de l'ordre de l'amplitude de cette oscillation (quelques pour cent avec la respiration parasite non relaxée).
-# Les deux runs doivent être identiques à la perturbation près : mêmes positions, mêmes vitesses avant perturbation, même relaxation. C'est ce que garantit le fait de passer par le même code avec eps = {}.
-# Le bruit des particules peut diverger lentement entre les deux runs, car les pas de temps adaptatifs diffèrent légèrement. La soustraction est donc surtout fiable sur les premières périodes.

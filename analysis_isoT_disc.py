@@ -1,0 +1,129 @@
+########################################################
+# Importations bibliothèques
+########################################################
+import os
+import glob
+import numpy as np
+import matplotlib.pyplot as plt
+import json
+import sys
+from math import factorial
+from numpy.polynomial.hermite_e import hermeval
+
+########################################################
+# Définition des noms de fichiers/dossiers entrant et sortant
+########################################################
+filename_simu_infos = "run_info.json"
+
+analysis_folder = sys.argv[1] if len(sys.argv) > 1 else "./"
+# Suppose qu'on lance la commande
+# python3 analysis_isoT_disc.py _to_trash/higher_lz/576/analysis/ pour pouvoir envoyer au bon endroit les fichiers d'analyse
+
+########################################################
+# Récupération des paramètres de la simulation / définition paramètres de l'analyse (paramètre ou métadonnées)
+########################################################
+with open(os.path.join(analysis_folder, filename_simu_infos), "r") as f:
+    run_info = json.load(f)
+
+t0, eps, H, Omega = run_info["t0"], run_info["eps"], run_info["H"], run_info["Omega"]
+print(f"lz = {run_info['lz']}, Npart = {run_info['Npart']}, t0 = {t0:.4f}, eps = {run_info['eps']}")
+T = 2 * np.pi / Omega
+
+modes = [1,2,3,4] # by defaut 1 2 3. The Hermite modes whose coefficient decomposition will be plotted
+NN = len(modes)  # number of Hermite orders determined 
+add_gn = True   # if true add the amplitude correction due to finite nb of particles
+
+########################################################
+# Récupération des données de la simulation
+########################################################
+files = sorted(glob.glob(os.path.join(analysis_folder, "profiles_*.npz")))  # il y a un fichier .npz par analyse, sorted ordonne les fichiers par ordre alphabétique (très important qu'il y ait assez de 0, sinon "dump_10" arrive avant "dump_9" comme 1 est avant 9.
+
+t, rho, z_partics, vz_partics = [], [], [], []
+
+# Pour rappel, la ligne de code du script de simulation qui indique ce qui est sauvegardé et sous quel nom dans les .npz
+# np.savez(tmp, t=model.get_time(), z=dic["xyz"][:, 2], vxyz=dic["vxyz"], hpart=hpart, rho=rho)
+for file in files:
+    data_file = np.load(file)
+    t           .append(float(  data_file["t"]))
+    z_partics   .append(        data_file["z"])
+    vz_partics  .append(        data_file["vxyz"][:, 2])
+    rho         .append(        data_file["rho"])
+t = np.array(t)
+print(f"{len(files)} analysis read from t = {t[0]:.4f} to t = {t[-1]:.4f}")
+N1, N2 = int(10*t[0]/T)/10, int(10*t[-1]/T)/10
+print(f"{len(files)} analysis read from {N1} to {N2} orbits")
+
+########################################################
+# Calcul des coefficients de Hermite
+########################################################
+
+nb_iterations = len(t)
+a_n_t = np.zeros((NN, nb_iterations))     # le tilde a_n(t) dans le résumé
+# a_n_t [mode, time]
+for k in range(nb_iterations):    
+    zeta = z_partics[k] / H
+    for n in range(NN):
+        Nmode = modes[n]
+        coefs = [0] * Nmode + [1]
+        a_n_t[n, k] = hermeval(zeta, coefs).mean() / factorial(Nmode)
+
+c_n = a_n_t[:, 0]
+g_n = np.ones(NN)
+
+if add_gn:  # correction de l'amplitude des coefficients due au nombre fini de particules
+    zeta0 = z_partics[0] / H
+    for n in range(NN):
+        Nmode = modes[n]
+        coefs = [0] * (Nmode - 1) + [1]
+        g_n[n] = np.mean(hermeval(zeta0, coefs) ** 2) / factorial(Nmode - 1)
+
+for n in range (NN):
+    Nmode = modes[n]
+    print(f"mode {Nmode}: a_n(t0) = {c_n[n]:.3e}, g_n = {g_n[n]:.4f}")
+    
+    
+########################################################
+# Tracer / rendu
+########################################################
+t_simu = (t - t0) / T       # On normalise le temps par la période keplerienne
+tt = np.linspace(0, t_simu[-1], 400)    # couvre l'intervalle de temps balayé par t_simu avec plus de points
+
+fig, ax = plt.subplots()    
+for n in range(NN):
+    Nmode = modes[n]
+    ax.plot(t_simu, a_n_t[n, :], "o-", ms = 3, label = rf'$\tilde a_{Nmode}$')
+    expected = c_n[n] + eps.get(str(Nmode), 0.0) * g_n[n] * np.sin(np.sqrt(Nmode) * Omega * tt * T)    # la simulation physique ne commence qu'à t=t0, *T la prédiction dépendant de la période
+    ax.plot(tt, expected, linestyle = ':', label = f'$a_{Nmode}(t)$ linear')    # prediction from linear theory
+
+ax.set_xlabel('t/T (orbits)')
+ax.set_ylabel(r'$\tilde a_n(t)$')
+ax.set_title(f"Hermite coefficients, lz = {run_info['lz']}")
+ax.legend(loc='upper right')
+plt.savefig(os.path.join(analysis_folder, "Hermite_coefs.png"), dpi=200)
+plt.show()
+
+########################################################
+# Proposition de plot de Claude, je préfère mettre tous les modes sur le même graph
+########################################################
+
+#tau = Omega * (t - t0) / (2 * np.pi)          # time since t0, in orbits
+#tt = np.linspace(0, tau[-1], 400)
+
+#fig, axes = plt.subplots(NN, 1, sharex=True, figsize=(7, 2.2 * NN))
+#for n, Nmode in enumerate(modes):
+#    ax = axes[n]
+#    ax.plot(tau, a_n_t[n], "o-", ms=3, label=rf"$\tilde a_{Nmode}$")
+#    expected = c_n[n] + eps.get(str(Nmode), 0.0) * g_n[n] * np.sin(np.sqrt(Nmode) * 2 * np.pi * tt)   # Omega (t - t0) = 2 pi tau
+#    ax.plot(tt, expected, ":", label="linear theory")
+#    ax.legend(loc="upper right")
+#axes[-1].set_xlabel(r"$\Omega (t - t_0) / 2\pi$ (orbits)")
+#fig.suptitle(f"Hermite coefficients, lz = {run_info['lz']}")
+#fig.tight_layout()
+#fig.savefig(os.path.join(analysis_folder, "Hermite_coefs.png"), dpi=200)
+#plt.show()
+
+
+
+# équations SPH -> psg limite continue : je dois retrouver équation des fluides
+# équation des fluides perturbées verticalement rho = rho + dqhor e(i omega t) -> solution ave cpolynomes de l'Hermite (OH qantique)
+# cote sph, je perturbe xi en xi + delta x e iwt et je dois tomber sur Hermite + SPH
