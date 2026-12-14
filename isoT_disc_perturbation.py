@@ -116,8 +116,8 @@ run_info_path = os.path.join(analysis_folder, "run_info.json")
 if os.path.exists(relaxed_dump_path):
     with open(os.path.join(sim_folder, "setup_info.json"), "r") as file_opened:
         setup_info = json.load(file_opened)
-    lz, Npart, H, cs, Omega, T, relaxation_time_in_T, t0 = (setup_info["lz"], setup_info["Npart"], setup_info["H"], setup_info["cs"], setup_info["Omega"], setup_info["T"], setup_info["relaxation_time_in_T"], setup_info["t_relaxed"])    
-    run_info = {"lz": lz, "Npart": Npart, "H": H, "cs": cs, "Omega": cs / H, "T": T,"relaxation_time_in_T": relaxation_time_in_T, "t0": t0,"eps": {str(k): v for k, v in eps.items()}}
+    lz, Npart, H, cs, Omega, T, relaxation_time_in_T, t0, ly, lx, pmass = (setup_info["lz"], setup_info["Npart"], setup_info["H"], setup_info["cs"], setup_info["Omega"], setup_info["T"], setup_info["relaxation_time_in_T"], setup_info["t_relaxed"], setup_info["ly"], setup_info["lx"], setup_info["pmass"])    
+    run_info = {"lz": lz, "Npart": Npart, "H": H, "cs": cs, "Omega": cs / H, "T": T,"relaxation_time_in_T": relaxation_time_in_T, "t0": t0,"eps": {str(k): v for k, v in eps.items()}, "ly": ly, "lx": lx, "pmass": pmass}
     with open(run_info_path, "w") as f:
         json.dump(run_info, f, indent=4)
 else:

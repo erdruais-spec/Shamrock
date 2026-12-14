@@ -363,8 +363,9 @@ else:                                                                           
 
     model.dump(relaxed_dump_path)
     if shamrock.sys.world_rank() == 0:
+        pmass = model.get_particle_mass()
         setup_info = {"lx": lx, "ly": ly, "lz": lz, "Npart": Npart, "H": H, "cs": cs, "Omega": cs / H, "T": T,
-                      "relaxation_time_in_T": relaxation_time_in_T, "t_relaxed": model.get_time(), "viscosity_type": viscosity_type}
+                      "relaxation_time_in_T": relaxation_time_in_T, "t_relaxed": model.get_time(), "viscosity_type": viscosity_type, "pmass": pmass}
         with open(setup_info_path, "w") as f:
             json.dump(setup_info, f, indent=4)
 
