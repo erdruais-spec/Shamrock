@@ -42,6 +42,7 @@ for sim_folder in sim_folders:
     # paramètres physiques de la simulation 
     eps, H, Omega, = run_info["eps"], run_info["H"], run_info["Omega"]
     T = 2 * np.pi / Omega
+    cs = H * Omega
 
     # paramètres numériques de la simulation
     t0, lx, ly, lz, pmass, Npart = run_info["t0"], run_info["lx"], run_info["ly"], run_info["lz"], run_info["pmass"], run_info["Npart"]
@@ -56,9 +57,9 @@ for sim_folder in sim_folders:
     Ly = np.sqrt(3) * ly * dr
 
     # Modes de Hermite et corrections
-    modes = [1,2,3,4] # by defaut 1 2 3. The Hermite modes whose coefficient decomposition will be plotted
+    modes = [1,2,3,4,6,8,10] # by defaut 1 2 3 4 and 6. The Hermite modes whose coefficient decomposition will be plotted. The more modes, the most precise the decomposition of the initial state, so the more precise all the study that come after
     NN = len(modes)  # number of Hermite orders determined 
-    add_gn = True   # if true add the amplitude correction due to finite nb of particles
+    add_gn = False   # if true add the amplitude correction due to finite nb of particles
 
     ########################################################
     # Récupération des données de la simulation
@@ -80,10 +81,44 @@ for sim_folder in sim_folders:
 
     # Affichage de l'étendue de la simulation
     t = np.array(t)
+    t_simu  = t - t0    # temps physique, jusqu'à t0 on relaxe le système pour se rapprocher de l'équilibre SPH
     print(f"{len(files)} analysis read from t = {t[0]:.4f} to t = {t[-1]:.4f}")
     N1, N2 = int(10*t[0]/T)/10, int(10*t[-1]/T)/10
     print(f"{len(files)} analysis read from {N1} to {N2} orbits")
+    
+    # Calcul des coefficients an et dot(an) à l'instant initial: si évolution linéaire, la détermination de ces coefficients détermine l'état exact du système à tout insntant ultérieur.
+    # Il ne restent donc que les NL et les erreurs SPH, rien d'autre. On devrait donc converger à petit eps vers les erreurs SPH (supposant que la perturbation lié au relicat de 
+    # la relaxation de l'état d'équilibre du système continu vers l'état d'équilibre SPH soit suffisamment faible pour rester linéaire.
+    
+    z_ini   =  z_partics[0]
+    vz_ini  = vz_partics[0]
+    rho_ini =        rho[0]
+    zeta0   =  z_partics[0] / H
+    
+    a_n_ini     = np.zeros(NN)      #      a_n(0) = c_n (dans le résumé)
+    dot_a_n_ini = np.zeros(NN)      # dot(a_n)(0) = d_n
+    
+    for n in range(NN):
+        Nmode   = modes [n]
+        coefs   = [0] * Nmode + [1] 
+        coeffs  = [0] * (Nmode - 1) + [1]
+        
+        a_n_ini[n]      = hermeval(zeta0, coefs).mean() / factorial(Nmode)
+        dot_a_n_ini[n]  = (vz_ini * hermeval(zeta0, coeffs)).mean() / (H * factorial(Nmode - 1))
+    
+    c_n = a_n_ini
+    d_n = dot_a_n_ini
+    g_n = np.ones(NN)
+    # l'évolution théorique de \delta\rho / \rho = W est alors (terme c0 nul)
+    # W(\zeta,t) = \sum_n c_n \cos \sqrt(n)\Omega t He_n(\zeta) + \sum_n d_n/(\sqrt(n)*c_s)\sin(\sqrt(n)\Omega t) He_n(\zeta)
 
+    if add_gn:
+        for n in range(NN):
+            Nmode = modes[n]
+            coefs = [0] * (Nmode - 1) + [1]
+            g_n[n] = np.mean(hermeval(zeta0, coefs) ** 2) / factorial(Nmode - 1)
+
+    
     ########################################################
     # Calcul des coefficients de Hermite an, dot(an), En et erreur L2 (naïve)
     ########################################################
@@ -103,44 +138,57 @@ for sim_folder in sim_folders:
         
         rho_0   = (Mtot / (Lx * Ly * H * np.sqrt(2 * np.pi)) ) * np.exp(- zeta ** 2 / 2)
         drho_t  = (rho[k] - rho_0) / rho_0 
-        drho_th = np.zeros(len(rho_0)) 
+        drho_th = np.zeros(len(rho_0))
+        drho_th2= np.zeros(len(rho_0))
+        
+        drho_injected = np.zeros(len(rho_0)) 
         
         for n in range(NN):
             Nmode    = modes[n]
             coefs    = [0] * Nmode + [1] 
-            coeffs  = [0] * (Nmode - 1) + [1]
+            coeffs   = [0] * (Nmode - 1) + [1]
             
             a_n_t[n, k]     = hermeval(zeta, coefs).mean() / factorial(Nmode)
             dot_a_n_t[n,k]  = (vz_t * hermeval(zeta, coeffs)).mean() / (H * factorial(Nmode - 1))
             E_n_t[n,k]      = 0.5 * Npart * pmass * (Omega * H) ** 2 * factorial(Nmode) * (a_n_t[n,k] ** 2 + dot_a_n_t[n,k] ** 2 / (Nmode * Omega ** 2)) # à noter que des perturbations non voulues sur les modes pairs vont donner une énergie perturbative, cette énergie n'est pas écartée afin de ne pas perdre d'information, y compris sur les fluctuations dues à la relaxation "équilibre syst continu --> équilibre SPH".
             
-            drho_th  += eps.get(str(Nmode), 0.0) * hermeval(zeta, coefs) * np.sin(np.sqrt(Nmode) * Omega * (t[k] - t0))
+            drho_injected  += eps.get(str(Nmode), 0.0) * hermeval(zeta, coefs) * np.sin(np.sqrt(Nmode) * Omega * (t[k] - t0))
+            drho_th2       += hermeval(zeta, coefs) * (c_n[n] * np.cos(np.sqrt(Nmode) * Omega * (t[k]-t0)) + d_n[n] / (Omega * np.sqrt(Nmode)) * np.sin(np.sqrt(Nmode) * Omega * (t[k] - t0))) * g_n[n]
+            drho_th        += hermeval(zeta, coefs) * (c_n[n] + d_n[n] / (Omega * np.sqrt(Nmode)) * np.sin(np.sqrt(Nmode) * Omega * (t[k] - t0))) * g_n[n]
         
-        error_L2[k] = np.sqrt(np.mean((drho_t - drho_th) ** 2))
+        high_zeta = 1e4
+        cap_high_zeta = np.abs(zeta) < high_zeta
+        error_L2[k] = np.sqrt(np.mean( ((drho_t[cap_high_zeta] - drho_th[cap_high_zeta]) ** 2)))
+        
+        if k-1000 == nb_iterations//2 :
+            fig, ax = plt.subplots()
+            
+            rho_test =       rho[k]
+            z_test   = z_partics[k]
+            rho_th   = drho_th * rho_0 + rho_0
+            
+            order = np.argsort(z_test)
+            
+            ax.plot(z_test[order], rho_th[order], ':', ms=1,  label = 'rho_th')
+            ax.plot(z_test[order], rho_test[order], 'x', ms=2, label = 'rho_mes')
+            ax.legend()
+            plt.savefig(os.path.join(base_folder, f"test{eps}.png"), dpi=200)
+            plt.show()
+            plt.close()
             
     ########################################################      
     # correction amplitude coefficients et calcul erreur L2 avec coefs
     ########################################################
-    c_n     = a_n_t[:, 0]
-    g_n     = np.ones(NN)
-    t_simu  = t - t0
-
-    if add_gn:
-        zeta0 = z_partics[0] / H
-        for n in range(NN):
-            Nmode = modes[n]
-            coefs = [0] * (Nmode - 1) + [1]
-            g_n[n] = np.mean(hermeval(zeta0, coefs) ** 2) / factorial(Nmode - 1)
-
+    
     # Coefficient pour normalisation des erreurs par l'amplitude de la perturbation
     coef_norm = 0
 
     for n in range (NN):
         Nmode = modes[n]
         print(f"mode {Nmode}: a_n(t0) = {c_n[n]:.3e}, g_n = {g_n[n]:.4f}")
-        a_n_th[n, :] = c_n[n] + eps.get(str(Nmode), 0.0) * g_n[n] * np.sin(np.sqrt(Nmode) * Omega * t_simu)
+        a_n_th[n, :] = g_n[n] * c_n[n] + d_n[n] / (Omega * np.sqrt(Nmode)) * np.sin(np.sqrt(Nmode) * Omega * (t - t0))
         error_L2_c  += factorial(Nmode) * (a_n_t[n, :] - a_n_th[n, :]) ** 2
-        coef_norm   += factorial(Nmode) * ( eps.get(str(Nmode), 0.0) * g_n[n] ) ** 2
+        coef_norm   += factorial(Nmode) * ((c_n[n]) ** 2 + (d_n[n] / (Omega * np.sqrt(Nmode))) ** 2)
 
     error_L2_c  = np.sqrt(error_L2_c)
     coef_norm   = np.sqrt(coef_norm)
@@ -149,12 +197,12 @@ for sim_folder in sim_folders:
     norm_eps_sq .append(coef_norm ** 2)
     norm_eps_inv.append(1 / coef_norm)
 
-    if coef_norm != 0:
+    if False: #coef_norm != 0:
         error_L2_c  /= coef_norm
         error_L2    /= coef_norm
     
     moys_err_L2_c.append(np.mean(error_L2_c))
-    moys_err_L2.append(np.mean(error_L2))
+    moys_err_L2.append(np.mean(error_L2))        #instead of mean
     ########################################################
     # Tracer / rendu
     ########################################################
@@ -168,7 +216,7 @@ for sim_folder in sim_folders:
         Nmode = modes[n]
         
         ax.plot(tau_simu, a_n_t[n, :], "o-", ms = 3, label = rf'$\tilde a_{Nmode}$')
-        expected = c_n[n] + eps.get(str(Nmode), 0.0) * g_n[n] * np.sin(np.sqrt(Nmode) * Omega * tt * T)    # la simulation physique ne commence qu'à t=t0, *T la prédiction dépendant de la période
+        expected = g_n[n] * c_n[n] + d_n[n] / (Omega * np.sqrt(Nmode)) * np.sin(np.sqrt(Nmode) * Omega * tt * T)    # la simulation physique ne commence qu'à t=t0, *T la prédiction dépendant de la période
         ax.plot(tt, expected, linestyle = ':', label = f'$a_{Nmode}(t)$ linear')    # prediction from linear theory
 
     ax.set_xlabel('t/T (orbits)')
@@ -253,7 +301,7 @@ ax.set_xscale("log")
 ax.set_yscale("log")
 ax.set_title(f"Normalized error as a function of perturbation amplitude \n after {t0:.3f} relaxation time and for {Npart} particles logscale")
 ax.legend()
-plt.savefig(os.path.join(base_folder, "L2_error_epss.png"), dpi=200)
+plt.savefig(os.path.join(base_folder, "L2_error_epss_log.png"), dpi=200)
 plt.show()
 plt.close()
 

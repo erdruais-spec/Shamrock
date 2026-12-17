@@ -70,6 +70,7 @@ gaussian_density = True     # if True, the base density is gaussian in z
 triangle_density = False    # if True, the base density is triangular in z, with a maximum at z=0 and 0 density at z=+-2H
                             # if both gaussian_density and triangle_density are False, the base density is uniform in z
 relaxation_time_in_T = 10  # if not 0, the initial velocity field is set to 0 every small time evolution, so that the system can reequilibrate without introducing spurious velocity perturbations, particularly important if we want to observe the evolution of the system under a small perturbation in speed (below those spurious perturbations)
+continue_until_next_kin_max = False  # if True, the simulation will continue until the next maximum of kinetic energy is reached, otherwise it will stop at tend
 dt_dump = 2 * T # time between two dumps, only usefull if the initial relaxation is meant to be long
 
 # Resolution (\propto "lattice size with dr=1") + RATIO OF BOX SIZE IN Z VS X/Y !!!!!!
@@ -176,6 +177,9 @@ def initial_relaxation(T, dt_dump, relaxation_time_in_T, dt_check = 0.01 * T, i_
             i_dump += 1
             model.dump(get_dump_name(i_dump))
             since_last_dump = 0.0
+            if not continue_until_next_kin_max: # We don't continue to next kinetic max if not asked to, note that as after the relaxation the velocity field is imposed by the perturbation wanted in the script, the velocity field is kind of reset anyway before perturbation
+                if model.get_time() >= t_end:
+                    break
         if since_last_check >= dt_check:
             since_last_check = 0.0
             E_new = shamrock.model_sph.analysisEnergyKinetic(model=model).get_kinetic_energy()
