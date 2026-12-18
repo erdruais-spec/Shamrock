@@ -77,7 +77,7 @@ T = 2 * np.pi * H / cs         # Keplerian orbital period at radius R0, derived 
 gaussian_density = True     # if True, the base density is gaussian in z
 triangle_density = False    # if True, the base density is triangular in z, with a maximum at z=0 and 0 density at z=+-2H
                             # if both gaussian_density and triangle_density are False, the base density is uniform in z
-relaxation_time_in_T = 2    # Resolution (\propto "lattice size with dr=1") + RATIO OF BOX SIZE IN Z VS X/Y !!!!!!
+relaxation_times_in_T = [00.0, 00.1, 00.2, 00.5, 00.8, 01.0, 02.0, 05.0, 10.0, 15.0, 20.0]  # if not 0, the initial velocity field is set to 0 every small time evolution, so that the system can reequilibrate without introducing spurious velocity perturbations, particularly important if we want to observe the evolution of the system under a small perturbation in speed (below those spurious perturbations)
 lz = int(os.environ.get("LZ", 72))       # 72 if la variable d'environnement LZ is not set
 lx = 12 #int(lz / 4) # 12 by defaut 
 ly = 12 #int(lz / 4) # 12 by defaut 
@@ -94,446 +94,448 @@ do_on_the_fly_analysis = False  # spare time and space if shamrock analysis is n
 scheduler_split_val = int(1e7)
 scheduler_merge_val = 1
 
-for eps in all_eps:
-# Output folders
-    eps_tag = "_".join(f"{k}-{v}" for k, v in eps.items())          # "1-0.02_3-0.01"
-    density_tag = "gauss" if gaussian_density else ("triangle" if triangle_density else "uniform")
-    sim_folder = f"_to_trash/3D_box_PBC_{density_tag}/relax_{relaxation_time_in_T}T_lz_{lz}/"
+for relaxation_time_in_T in relaxation_times_in_T:
+    for eps in all_eps:
+    # Output folders
+        eps_tag = "_".join(f"{k}-{v}"
+         for k, v in eps.items())          # "1-0.02_3-0.01"
+        density_tag = "gauss" if gaussian_density else ("triangle" if triangle_density else "uniform")
+        sim_folder = f"_to_trash/3D_box_PBC_{density_tag}/relax_{relaxation_time_in_T}T_lz_{lz}/"
 
 
-    dump_folder = sim_folder + f"eps_{eps_tag}/dump/"          # so here "...sink_{Npart}/dump/"
-    analysis_folder = sim_folder + f"eps_{eps_tag}/analysis/"  # so here "...{Npart}/analysis/"
-    plot_folder = analysis_folder + f"plots/"    # so here "...{Npart}/analysis/plots/"
-    vtk_folder = analysis_folder + "vtk/"       # so here "...{Npart}/analysis/vtk/"
+        dump_folder = sim_folder + f"eps_{eps_tag}/dump/"          # so here "...sink_{Npart}/dump/"
+        analysis_folder = sim_folder + f"eps_{eps_tag}/analysis/"  # so here "...{Npart}/analysis/"
+        plot_folder = analysis_folder + f"plots/"    # so here "...{Npart}/analysis/plots/"
+        vtk_folder = analysis_folder + "vtk/"       # so here "...{Npart}/analysis/vtk/"
 
-    dump_prefix = dump_folder + "dump_"         # so here "...{Npart}/dump/dump_", prefix is a poor choice, only the inde i_dump will be added
+        dump_prefix = dump_folder + "dump_"         # so here "...{Npart}/dump/dump_", prefix is a poor choice, only the inde i_dump will be added
 
-    if shamrock.sys.world_rank() == 0:
-        os.makedirs(sim_folder, exist_ok=True)
-        os.makedirs(dump_folder, exist_ok=True)
-        os.makedirs(analysis_folder, exist_ok=True)
-        os.makedirs(plot_folder, exist_ok=True)
-        os.makedirs(vtk_folder, exist_ok=True)
-
-    # loading of previous informations  # a bit weird because we need the information used for the setup of the simulation to have relaxed_dump_path to have setup_info ...
-    relaxed_dump_path = os.path.join(sim_folder, "relaxed_state.sham")
-    run_info_path = os.path.join(analysis_folder, "run_info.json")
-    if os.path.exists(relaxed_dump_path):
-        with open(os.path.join(sim_folder, "setup_info.json"), "r") as file_opened:
-            setup_info = json.load(file_opened)
-        lz, Npart, H, cs, Omega, T, relaxation_time_in_T, t0, ly, lx, pmass = (setup_info["lz"], setup_info["Npart"], setup_info["H"], setup_info["cs"], setup_info["Omega"], setup_info["T"], setup_info["relaxation_time_in_T"], setup_info["t_relaxed"], setup_info["ly"], setup_info["lx"], setup_info["pmass"])    
-        run_info = {"lz": lz, "Npart": Npart, "H": H, "cs": cs, "Omega": cs / H, "T": T,"relaxation_time_in_T": relaxation_time_in_T, "t0": t0,"eps": {str(k): v for k, v in eps.items()}, "ly": ly, "lx": lx, "pmass": pmass}
-        with open(run_info_path, "w") as f:
-            json.dump(run_info, f, indent=4)
-    else:
-        raise FileNotFoundError(f"No relaxed state dump found at: {relaxed_dump_path}. Run isoT_disc_relaxation.py first, with the same LZ.")
-
-    # %%
-    #------------------------------------------------#
-    ###### Analysis helpers
-
-
-    def load_data_from_json(filename, key):
-        """Helper to load analysis data from a JSON file."""
-        filepath = os.path.join(analysis_folder, filename)
-        with open(filepath, "r") as fp:
-            data = json.load(fp)[key]
-        t = [d["t"] for d in data]
-        values = [d[key] for d in data]
-        return t, values
-
-    def profile_rho_z():    # avec hpart cette fois, donc on bénificie d'une meilleure précision puisque l'estimation de la densité est faite par SPH et pas par histogramme (on bénificie de la précision de la fonction noyau utilisée)
-        pmass = model.get_particle_mass()
-        dic = ctx.collect_data()
-        hpart = dic["hpart"]
-        zpart = dic["xyz"][:, 2]
-        rho = pmass * (model.get_hfact() / np.array(hpart)) ** 3
-        return zpart, rho * codeu.to("kg") * codeu.to("m") ** (-3) # Renvoie donc 2 listes : la première contient les positions selon z, la deuxième les densités estimées au niveau des particules SPH
-
-    def profile_vel():
-        dic = ctx.collect_data()
-        vzpart = dic["vxyz"][:, 2]
-        vxpart = dic["vxyz"][:, 0]
-        vypart = dic["vxyz"][:, 1]
-        return vxpart, vypart, vzpart   # Renvoie 3 listes correspondant aux trois composantes cartésiennes de la vitesse
-    # %%
-    #------------------------------------------------#
-    ###### CONTEXT, PATCH, MODEL = SETUP
-
-    ctx = shamrock.Context()
-    ctx.pdata_layout_new()
-
-    model = shamrock.get_Model_SPH(context=ctx, vector_type="f64_3", sph_kernel="M6")   # here is chosen the precision for the vector, f64_3 means 64 bits float and 3 components (x, y, z) for the vectors, M4, M6, M8 are the B-spline kernels of order 4, 6, 8. C2, C4, C6 are the Wendland kernels of order 2, 4, 6. The B-spline kernels are more accurate but less stable than the Wendland kernels.
-    # Always make sure if you load a former simulation to use the same kernel !
-    #------------------------------------------------#
-
-    # %%
-    #------------------------------------------------#
-    ###### Perturbation function
-
-    def pert_func(r):
-            x, y, z = r
-            vz = 0
-            for k,v in eps.items():
-                vz += v * cs * np.sqrt(k) * hermeval(z / H, [0] * (k - 1) + [1])  # General analytical expression for velocity perturbation using Hermite polynomial, note that eps are the amplitudes of the density perturbations 
-            return (0, 0, vz)
-
-
-    # %%
-    #------------------------------------------------#
-    ###### ANALYSIS
-
-    # some recall for the hcp lattice used to initialize the system
-    lmin = (-(lx // 2), -(ly // 2), -(lz // 2))
-    lmax = (lx // 2, ly // 2, lz // 2)  # number of layers in y and z direction must be even for the function get_periodic_hcp_box can work properly, automatic here thanks to //2
-
-    dr = 3 * box / (2 * (lz // 2) * np.sqrt(6)) # as for a hcp lattice, the distance between 2 layers in z is dz = 2*sqrt(6)/3 * dr, there are here 2 * (lz // 2) layers in z, and the box height is 2 * box (from -box to +box)
-    (xm, ym, zm), (xM, yM, zM) = shamrock.math.get_periodic_hcp_box(dr, lmin, lmax)
-    print(f"hcp lattice generated : xm = {xm}, ym = {ym}, zm = {zm}, xM = {xM}, yM = {yM}, zM = {zM}")
-
-    bmin = (xm, ym, zm)
-    bmax = (xM, yM, zM)
-
-    aspect_xy = (xM - xm) / (yM - ym)   # usefull for the analysis modules
-    aspect_xz = (xM - xm) / (zM - zm)
-    aspect_yz = (yM - ym) / (zM - zm)
-
-    Lx = xM - xm
-    Ly = yM - ym
-    Lz = zM - zm
-
-    def save_analysis_data(filename, key, value, ianalysis):
-        """Helper to save analaysis data to a json file, with the analysis index as key"""
         if shamrock.sys.world_rank() == 0:
-            filepath = os.path.join(analysis_folder, filename)
-            try:
-                with open (filepath, "r") as f:
-                    data = json.load(f)
-            except (FileNotFoundError, json.JSONDecodeError):       # 
-                # @@@ those are types of errors (classes d'exceptions)
-                # @@@ try: reads the block of code, if an error is raised in the block, Python interrupts the execution of the block and see if the error is of one of the types listed in the except clause.
-                # @@@ if the error is in the list, the except block is executed, if not the error is raised and the program stops
-                data = {key: []}
-            data[key] = data[key][:ianalysis]   # On jette tout ce qu'il y a après ianalysis puis on append, de cette façon si le script est repris à partir d'un dump, on ne garde que les analyses jusqu'à ianalysis et on écrase les suivantes, pour que les indices ianalysis restent cohérents.
-            data[key].append({"t": model.get_time(), key: value})
-            tmp = filepath + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(data, f, indent=4)
-            os.replace(tmp, filepath)       # idée de Claude, on appelle ça écriture atomique, ça permet d'éviter d'avoir un fichier corrompu si le programme est interrompu pendant l'écriture du fichier ou si l'utilisateur essaie de lire le fichier pendant l'écriture, on écrit dans un fichier temporaire puis on remplace l'ancien fichier par le nouveau, c'est atomique donc soit l'ancien fichier est là, soit le nouveau est là, jamais un fichier corrompu
+            os.makedirs(sim_folder, exist_ok=True)
+            os.makedirs(dump_folder, exist_ok=True)
+            os.makedirs(analysis_folder, exist_ok=True)
+            os.makedirs(plot_folder, exist_ok=True)
+            os.makedirs(vtk_folder, exist_ok=True)
 
-    def save_profiles(ianalysis):
-        """Save the particle data of one snapshot in its own .npz file."""
-        dic = ctx.collect_data()                      # one call: z and v of the same particles, same order
-        if shamrock.sys.world_rank() == 0:
-            hpart = np.asarray(dic["hpart"])
-            rho = model.get_particle_mass() * (model.get_hfact() / hpart) ** 3   # code units
-            tmp = os.path.join(analysis_folder, "tmp_snapshot.npz")
-            np.savez(tmp, t=model.get_time(), z=dic["xyz"][:, 2], vxyz=dic["vxyz"], hpart=hpart, rho=rho)
-            os.replace(tmp, os.path.join(analysis_folder, f"profiles_{ianalysis:05}.npz"))
-
-    print("Try to load analysis modules")   # loading analysis modules...
-    from shamrock.utils.analysis import (
-        AnalysisHelper,
-        ColumnDensityPlot,
-        ColumnParticleCount,
-        PerfHistory,
-        SliceDensityPlot,
-        SliceDiffVthetaProfile,
-        SliceDtPart,
-        SliceVzPlot,
-        VerticalShearGradient,
-    )
-    print("Analysis modules loaded !")
-
-    #------------------------------------------------#
-    face_on_render_kwargs = {   # defining the parameters for the rendering
-        "x_unit": "au",
-        "y_unit": "au",
-        "time_unit": "year",
-        "x_label": "x",
-        "y_label": "y",
-    }
-
-    sink_params = {
-        "sink_scale_factor": 1,
-        "sink_color": "green",
-        "sink_linewidth": 1,
-        "sink_fill": False,
-    }
-    # aspect ratios defined earlier will be used here
-
-    #------------------------------------------------#
-    render_modules_dic = {} # store all the possible rendering functions
-    L_plan = max(Lx, Ly)
-
-    # density integrated along the z axis in the xy plan
-    render_modules_dic["column_density_plot_z"] = ColumnDensityPlot(
-        model, ext_r=L_plan * 1.1, nx=int(1024 * aspect_xy), ny=1024,
-        ex=(1, 0, 0), ey=(0, 1, 0), center=(0, 0, 0),
-        analysis_folder=analysis_folder, analysis_prefix="rho_integ_along_z",
-    )
-    # density integrated along the y axis in the xz plan
-    render_modules_dic["column_density_plot_y"] = ColumnDensityPlot(
-        model, ext_r=Lz * 1.1, nx=int(1024 * aspect_xz), ny=1024,
-        ex=(1, 0, 0), ey=(0, 0, 1), center=(0, 0, 0),
-        analysis_folder=analysis_folder, analysis_prefix="rho_integ_along_y",
-    )
-    render_modules_dic["slice_density_plot"] = SliceDensityPlot(
-        model, ext_r=L_plan * 1.1 / aspect_xy, nx=1920, ny=1080,
-        ex=(1, 0, 0), ey=(0, 0, 1), center=(0, 0, 0),
-        analysis_folder=analysis_folder, analysis_prefix="rho_slice",
-    )
-    render_modules_dic["slice_vz_plot"] = SliceVzPlot(
-        model, ext_r=L_plan * 1.1 / aspect_xy, nx=1920, ny=1080,
-        ex=(1, 0, 0), ey=(0, 0, 1), center=(0, 0, 0),
-        analysis_folder=analysis_folder, analysis_prefix="v_z_slice",
-        do_normalization=True,
-    )
-    # render_modules_dic["slice_diff_vtheta_profile"] = SliceDiffVthetaProfile(
-    #     model, ext_r=L_plan * 0.5 / aspect_xy, nx=1920, ny=1080,
-    #     ex=(1, 0, 0), ey=(0, 0, 1), center=((rin + rout) / 2, 0, 0),
-    #     analysis_folder=analysis_folder, analysis_prefix="relative_azy_velocity_slice",
-    #     velocity_profile=kep_profile,
-    #     do_normalization=True, min_normalization=1e-9,
-    # )
-    # render_modules_dic["vertical_shear_gradient"] = VerticalShearGradient(
-    #     model, ext_r=L_plan * 0.5 / aspect_xy, nx=1920, ny=1080,
-    #     ex=(1, 0, 0), ey=(0, 0, 1), center=((rin + rout) / 2, 0, 0),
-    #     analysis_folder=analysis_folder, analysis_prefix="vertical_shear_gradient_slice",
-    #     do_normalization=True, min_normalization=1e-9,
-    # )
-    # render_modules_dic["slice_dt_part"] = SliceDtPart(
-    #     model, ext_r=L_plan * 0.5 / aspect_xy, nx=1920, ny=1080,
-    #     ex=(1, 0, 0), ey=(0, 0, 1), center=((rin + rout) / 2, 0, 0),
-    #     analysis_folder=analysis_folder, analysis_prefix="dt_part_slice",
-    # )
-    render_modules_dic["column_particle_count"] = ColumnParticleCount(
-        model, ext_r=L_plan * 1.5, nx=1024, ny=1024,
-        ex=(1, 0, 0), ey=(0, 1, 0), center=(0, 0, 0),
-        analysis_folder=analysis_folder, analysis_prefix="particle_count",
-    )
-
-    #---------------------------------------------------------#
-    render_args_dic = {}    # store the default arguments for all the possible rendering functions
-    render_args_dic["column_density_plot_z"] = {
-        **face_on_render_kwargs,
-        "field_unit": "kg.m^-2",
-        "field_label": "$\\int \\rho \\, \\mathrm{{d}} z$",
-        "vmin": 1,
-        "vmax": 1e4,
-        "norm": "log",
-        **sink_params,
-    }
-    render_args_dic["column_density_plot_y"] = {
-        **face_on_render_kwargs,
-        "field_unit": "kg.m^-2",
-        "field_label": "$\\int \\rho \\, \\mathrm{{d}} y$",
-        "vmin": 1,
-        "vmax": 1e4,
-        "norm": "log",
-        **sink_params,
-    }
-    render_args_dic["slice_density_plot"] = {
-        **face_on_render_kwargs,
-        "field_unit": "kg.m^-3",
-        "field_label": "$\\rho$",
-        "vmin": 1e-10,
-        "vmax": 1e-6,
-        "norm": "log",
-        **sink_params,
-    }
-    render_args_dic["slice_vz_plot"] = {
-        **face_on_render_kwargs,
-        "field_unit": "m.s^-1",
-        "field_label": "$\\mathrm{v}_z$",
-        "cmap": "seismic",
-        "cmap_bad_color": "white",
-        "vmin": -300,
-        "vmax": 300,
-        **sink_params,
-    }
-    # render_args_dic["slice_diff_vtheta_profile"] = {
-    #     **face_on_render_kwargs,
-    #     "field_unit": "m.s^-1",
-    #     "field_label": "$\\mathrm{v}_{\\theta} - v_k$",
-    #     "cmap": "seismic",
-    #     "cmap_bad_color": "white",
-    #     "vmin": -300,
-    #     "vmax": 300,
-    #     **sink_params,
-    # }
-    # render_args_dic["vertical_shear_gradient"] = {
-    #     **face_on_render_kwargs,
-    #     "field_unit": "yr^-1",
-    #     "field_label": "${{\\partial R \\Omega}}/{{\\partial z}}$",
-    #     "cmap": "seismic",
-    #     "cmap_bad_color": "white",
-    #     "vmin": -1,
-    #     "vmax": 1,
-    #     **sink_params,
-    # }
-    # render_args_dic["slice_dt_part"] = {
-    #     **face_on_render_kwargs,
-    #     "field_unit": "year",
-    #     "field_label": "$\\Delta t$",
-    #     "vmin": 1e-4,
-    #     "vmax": 1,
-    #     "norm": "log",
-    #     "contour_list": [1e-4, 1e-3, 1e-2, 1e-1, 1],
-    #     **sink_params,
-    # }
-    render_args_dic["column_particle_count"] = {
-        **face_on_render_kwargs,
-        "field_unit": None,
-        "field_label": "$\\int \\frac{1}{h_\\mathrm{part}} \\, \\mathrm{{d}} z$",
-        "vmin": 1,
-        "vmax": 1e2,
-        "norm": "log",
-        "contour_list": [1, 10, 100, 1000],
-        **sink_params,
-    }
-
-    list_of_used_modules = [    # chosing the modules used during the analysis, remember to specify on_the_fly_analysis=True
-        "column_density_plot_z",
-        "column_density_plot_y",
-        #"slice_density_plot",
-        #"slice_vz_plot",
-        #"slice_diff_vtheta_profile",
-        #"vertical_shear_gradient",
-        #"slice_dt_part",
-        #"column_particle_count",
-    ]       
-
-    #---------------------------------------------------------#
-
-    def analysis(ianalysis, do_on_the_fly_analysis=True):
-        print(f"Analysis {ianalysis} at t = {model.get_time()}")
-        barycenter, disc_mass = shamrock.model_sph.analysisBarycenter(model=model).get_barycenter()
-        total_momentum = shamrock.model_sph.analysisTotalMomentum(model=model).get_total_momentum()
-        angular_momentum = shamrock.model_sph.analysisAngularMomentum(model=model).get_angular_momentum()
-        potential_energy = shamrock.model_sph.analysisEnergyPotential(model=model).get_potential_energy()
-        kinetic_energy = shamrock.model_sph.analysisEnergyKinetic(model=model).get_kinetic_energy()
-
-        print("@@@@@@@@ save analysis")
-        save_analysis_data("barycenter.json", "barycenter", barycenter, ianalysis)
-        save_analysis_data("disc_mass.json", "disc_mass", disc_mass, ianalysis)
-        save_analysis_data("total_momentum.json", "total_momentum", total_momentum, ianalysis)
-        save_analysis_data("angular_momentum.json", "angular_momentum", angular_momentum, ianalysis)
-        save_analysis_data("potential_energy.json", "potential_energy", potential_energy, ianalysis)
-        save_analysis_data("kinetic_energy.json", "kinetic_energy", kinetic_energy, ianalysis)
-
-
-        if do_on_the_fly_analysis:        # temporaire, je le laisse si jamais je veux copier à nouveau le dictionnaire d'analyse du script run_R1_disc_sink.py
-            for module_name in list_of_used_modules:
-                module = render_modules_dic[module_name]
-                module_arg = render_args_dic[module_name]
-                module.analysis_save(ianalysis)
-
-    # %%
-    #------------------------------------------------#
-    ###### DUMP HANDLING
-
-    # must be after model creation (as rely on it) and before the simulation loop (as there is on the fly analysis)
-
-    dump_helper = shamrock.utils.dump.ShamrockDumpHandleHelper(model, dump_prefix)
-
-    def get_dump_name_vtk(i_dump):
-        return vtk_folder + f"{i_dump:05}" + ".vtk"
-    def get_dump_name(i_dump):
-        return dump_prefix + f"{i_dump:05}" + ".sham"
-
-
-    def get_last_dump():
-        import glob
-
-        res = glob.glob(dump_prefix + "*.sham")
-
-        num_max = -1
-
-        for f in res:
-            try:
-                dump_num = int(f[len(dump_prefix) : -5])
-                if dump_num > num_max:
-                    num_max = dump_num
-            except:
-                pass
-
-        if num_max == -1:
-            return None
+        # loading of previous informations  # a bit weird because we need the information used for the setup of the simulation to have relaxed_dump_path to have setup_info ...
+        relaxed_dump_path = os.path.join(sim_folder, "relaxed_state.sham")
+        run_info_path = os.path.join(analysis_folder, "run_info.json")
+        if os.path.exists(relaxed_dump_path):
+            with open(os.path.join(sim_folder, "setup_info.json"), "r") as file_opened:
+                setup_info = json.load(file_opened)
+            lz, Npart, H, cs, Omega, T, relaxation_time_in_T, t0, ly, lx, pmass = (setup_info["lz"], setup_info["Npart"], setup_info["H"], setup_info["cs"], setup_info["Omega"], setup_info["T"], setup_info["relaxation_time_in_T"], setup_info["t_relaxed"], setup_info["ly"], setup_info["lx"], setup_info["pmass"])    
+            run_info = {"lz": lz, "Npart": Npart, "H": H, "cs": cs, "Omega": cs / H, "T": T,"relaxation_time_in_T": relaxation_time_in_T, "t0": t0,"eps": {str(k): v for k, v in eps.items()}, "ly": ly, "lx": lx, "pmass": pmass}
+            with open(run_info_path, "w") as f:
+                json.dump(run_info, f, indent=4)
         else:
-            return num_max
+            raise FileNotFoundError(f"No relaxed state dump found at: {relaxed_dump_path}. Run isoT_disc_relaxation.py first, with the same LZ.")
 
-    # def get_last_analysis():
-    #     import glob
-
-    #     res = glob.glob(analysis_folder + "*.npz")
-
-    #     num_max = -1
-
-    #     for f in res:
-    #         try:
-    #             dump_num = int(f[len(analysis_folder) : -4])
-    #             if dump_num > num_max:
-    #                 num_max = dump_num
-    #         except:
-    #             pass
-
-    #     if num_max == -1:
-    #         return None
-    #     else:
-    #         return num_max
+        # %%
+        #------------------------------------------------#
+        ###### Analysis helpers
 
 
-    # %%
-    # Run simulation
-    # ------------------------------------------
+        def load_data_from_json(filename, key):
+            """Helper to load analysis data from a JSON file."""
+            filepath = os.path.join(analysis_folder, filename)
+            with open(filepath, "r") as fp:
+                data = json.load(fp)[key]
+            t = [d["t"] for d in data]
+            values = [d[key] for d in data]
+            return t, values
 
-    relaxed_dump_path = os.path.join(sim_folder, "relaxed_state.sham")
+        def profile_rho_z():    # avec hpart cette fois, donc on bénificie d'une meilleure précision puisque l'estimation de la densité est faite par SPH et pas par histogramme (on bénificie de la précision de la fonction noyau utilisée)
+            pmass = model.get_particle_mass()
+            dic = ctx.collect_data()
+            hpart = dic["hpart"]
+            zpart = dic["xyz"][:, 2]
+            rho = pmass * (model.get_hfact() / np.array(hpart)) ** 3
+            return zpart, rho * codeu.to("kg") * codeu.to("m") ** (-3) # Renvoie donc 2 listes : la première contient les positions selon z, la deuxième les densités estimées au niveau des particules SPH
 
-    tdumps = [t0 + i * T * dt_analysis_in_T for i in range(1, N_analysis + 1)]
-    i_last_dump = get_last_dump()  # get the last dump index if it exists, otherwise None
-    # i_last_analysis = get_last_analysis()  # get the last analysis index if it exists, otherwise None
+        def profile_vel():
+            dic = ctx.collect_data()
+            vzpart = dic["vxyz"][:, 2]
+            vxpart = dic["vxyz"][:, 0]
+            vypart = dic["vxyz"][:, 1]
+            return vxpart, vypart, vzpart   # Renvoie 3 listes correspondant aux trois composantes cartésiennes de la vitesse
+        # %%
+        #------------------------------------------------#
+        ###### CONTEXT, PATCH, MODEL = SETUP
 
-    if i_last_dump is None:
-        model.load_from_dump(relaxed_dump_path)    # load the last dump if it exists, in this case the simulation will resume from the last dump found
-        model.set_field_value_lambda_f64_3("vxyz", pert_func)   # set the velocity perturbation chosen with the eps defined earlier
-        i_analysis = 0
+        ctx = shamrock.Context()
+        ctx.pdata_layout_new()
 
-        save_profiles(0)
-        model.dump(get_dump_name(0))
+        model = shamrock.get_Model_SPH(context=ctx, vector_type="f64_3", sph_kernel="M6")   # here is chosen the precision for the vector, f64_3 means 64 bits float and 3 components (x, y, z) for the vectors, M4, M6, M8 are the B-spline kernels of order 4, 6, 8. C2, C4, C6 are the Wendland kernels of order 2, 4, 6. The B-spline kernels are more accurate but less stable than the Wendland kernels.
+        # Always make sure if you load a former simulation to use the same kernel !
+        #------------------------------------------------#
 
+        # %%
+        #------------------------------------------------#
+        ###### Perturbation function
 
-    else:
-        model.load_from_dump(get_dump_name(i_last_dump))  # load the last dump if it exists, in this case the simulation will resume from the last dump found
-        i_analysis = i_last_dump
-        t_restart = model.get_time()  # get the current time of the simulation, which is the time of the last dump loaded
-        tdumps = [t for t in tdumps if t > t_restart]  # update the list of times to dump the simulation state, only keep the times that are greater than the current time of the simulation
-
-
-    model.solver_logs_reset_cumulated_step_time()
-    # @@@ the solver have 2 coutners, one for the cumulated time of computation ...
-    model.solver_logs_reset_step_count()
-    # @@@ ... and another for the number of steps done since the last reset.
-    # @@@ Combination of the 2 allows to compute the average time per step since the last reset.
-    print(f"t(re)start = {model.get_time():.4f}, t0 = {t0:.4f}, i_analysis = {i_analysis}")
-    analysis(i_analysis, do_on_the_fly_analysis)
+        def pert_func(r):
+                x, y, z = r
+                vz = 0
+                for k,v in eps.items():
+                    vz += v * cs * np.sqrt(k) * hermeval(z / H, [0] * (k - 1) + [1])  # General analytical expression for velocity perturbation using Hermite polynomial, note that eps are the amplitudes of the density perturbations 
+                return (0, 0, vz)
 
 
+        # %%
+        #------------------------------------------------#
+        ###### ANALYSIS
 
-    for t in tdumps:  # loop over the list of times to dump the simulation state
-        i_analysis += 1  # increment the dump index
-        model.evolve_until(t)  # evolve the simulation to the next time in the list
+        # some recall for the hcp lattice used to initialize the system
+        lmin = (-(lx // 2), -(ly // 2), -(lz // 2))
+        lmax = (lx // 2, ly // 2, lz // 2)  # number of layers in y and z direction must be even for the function get_periodic_hcp_box can work properly, automatic here thanks to //2
 
-        if i_analysis % save_dump_every == 0:  # save the dump every save_dump_every analyses
-            model.do_vtk_dump(get_dump_name_vtk(i_analysis), True)
-            model.dump(get_dump_name(i_analysis))  # dump the current state of the simulation to a file
+        dr = 3 * box / (2 * (lz // 2) * np.sqrt(6)) # as for a hcp lattice, the distance between 2 layers in z is dz = 2*sqrt(6)/3 * dr, there are here 2 * (lz // 2) layers in z, and the box height is 2 * box (from -box to +box)
+        (xm, ym, zm), (xM, yM, zM) = shamrock.math.get_periodic_hcp_box(dr, lmin, lmax)
+        print(f"hcp lattice generated : xm = {xm}, ym = {ym}, zm = {zm}, xM = {xM}, yM = {yM}, zM = {zM}")
 
-        
-        analysis(i_analysis, do_on_the_fly_analysis)  # do the analysis of the current state of the simulation
-        save_profiles(i_analysis)  # save the profile of density in z to a npz file
+        bmin = (xm, ym, zm)
+        bmax = (xM, yM, zM)
+
+        aspect_xy = (xM - xm) / (yM - ym)   # usefull for the analysis modules
+        aspect_xz = (xM - xm) / (zM - zm)
+        aspect_yz = (yM - ym) / (zM - zm)
+
+        Lx = xM - xm
+        Ly = yM - ym
+        Lz = zM - zm
+
+        def save_analysis_data(filename, key, value, ianalysis):
+            """Helper to save analaysis data to a json file, with the analysis index as key"""
+            if shamrock.sys.world_rank() == 0:
+                filepath = os.path.join(analysis_folder, filename)
+                try:
+                    with open (filepath, "r") as f:
+                        data = json.load(f)
+                except (FileNotFoundError, json.JSONDecodeError):       # 
+                    # @@@ those are types of errors (classes d'exceptions)
+                    # @@@ try: reads the block of code, if an error is raised in the block, Python interrupts the execution of the block and see if the error is of one of the types listed in the except clause.
+                    # @@@ if the error is in the list, the except block is executed, if not the error is raised and the program stops
+                    data = {key: []}
+                data[key] = data[key][:ianalysis]   # On jette tout ce qu'il y a après ianalysis puis on append, de cette façon si le script est repris à partir d'un dump, on ne garde que les analyses jusqu'à ianalysis et on écrase les suivantes, pour que les indices ianalysis restent cohérents.
+                data[key].append({"t": model.get_time(), key: value})
+                tmp = filepath + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump(data, f, indent=4)
+                os.replace(tmp, filepath)       # idée de Claude, on appelle ça écriture atomique, ça permet d'éviter d'avoir un fichier corrompu si le programme est interrompu pendant l'écriture du fichier ou si l'utilisateur essaie de lire le fichier pendant l'écriture, on écrit dans un fichier temporaire puis on remplace l'ancien fichier par le nouveau, c'est atomique donc soit l'ancien fichier est là, soit le nouveau est là, jamais un fichier corrompu
+
+        def save_profiles(ianalysis):
+            """Save the particle data of one snapshot in its own .npz file."""
+            dic = ctx.collect_data()                      # one call: z and v of the same particles, same order
+            if shamrock.sys.world_rank() == 0:
+                hpart = np.asarray(dic["hpart"])
+                rho = model.get_particle_mass() * (model.get_hfact() / hpart) ** 3   # code units
+                tmp = os.path.join(analysis_folder, "tmp_snapshot.npz")
+                np.savez(tmp, t=model.get_time(), z=dic["xyz"][:, 2], vxyz=dic["vxyz"], hpart=hpart, rho=rho)
+                os.replace(tmp, os.path.join(analysis_folder, f"profiles_{ianalysis:05}.npz"))
+
+        print("Try to load analysis modules")   # loading analysis modules...
+        from shamrock.utils.analysis import (
+            AnalysisHelper,
+            ColumnDensityPlot,
+            ColumnParticleCount,
+            PerfHistory,
+            SliceDensityPlot,
+            SliceDiffVthetaProfile,
+            SliceDtPart,
+            SliceVzPlot,
+            VerticalShearGradient,
+        )
+        print("Analysis modules loaded !")
+
+        #------------------------------------------------#
+        face_on_render_kwargs = {   # defining the parameters for the rendering
+            "x_unit": "au",
+            "y_unit": "au",
+            "time_unit": "year",
+            "x_label": "x",
+            "y_label": "y",
+        }
+
+        sink_params = {
+            "sink_scale_factor": 1,
+            "sink_color": "green",
+            "sink_linewidth": 1,
+            "sink_fill": False,
+        }
+        # aspect ratios defined earlier will be used here
+
+        #------------------------------------------------#
+        render_modules_dic = {} # store all the possible rendering functions
+        L_plan = max(Lx, Ly)
+
+        # density integrated along the z axis in the xy plan
+        render_modules_dic["column_density_plot_z"] = ColumnDensityPlot(
+            model, ext_r=L_plan * 1.1, nx=int(1024 * aspect_xy), ny=1024,
+            ex=(1, 0, 0), ey=(0, 1, 0), center=(0, 0, 0),
+            analysis_folder=analysis_folder, analysis_prefix="rho_integ_along_z",
+        )
+        # density integrated along the y axis in the xz plan
+        render_modules_dic["column_density_plot_y"] = ColumnDensityPlot(
+            model, ext_r=Lz * 1.1, nx=int(1024 * aspect_xz), ny=1024,
+            ex=(1, 0, 0), ey=(0, 0, 1), center=(0, 0, 0),
+            analysis_folder=analysis_folder, analysis_prefix="rho_integ_along_y",
+        )
+        render_modules_dic["slice_density_plot"] = SliceDensityPlot(
+            model, ext_r=L_plan * 1.1 / aspect_xy, nx=1920, ny=1080,
+            ex=(1, 0, 0), ey=(0, 0, 1), center=(0, 0, 0),
+            analysis_folder=analysis_folder, analysis_prefix="rho_slice",
+        )
+        render_modules_dic["slice_vz_plot"] = SliceVzPlot(
+            model, ext_r=L_plan * 1.1 / aspect_xy, nx=1920, ny=1080,
+            ex=(1, 0, 0), ey=(0, 0, 1), center=(0, 0, 0),
+            analysis_folder=analysis_folder, analysis_prefix="v_z_slice",
+            do_normalization=True,
+        )
+        # render_modules_dic["slice_diff_vtheta_profile"] = SliceDiffVthetaProfile(
+        #     model, ext_r=L_plan * 0.5 / aspect_xy, nx=1920, ny=1080,
+        #     ex=(1, 0, 0), ey=(0, 0, 1), center=((rin + rout) / 2, 0, 0),
+        #     analysis_folder=analysis_folder, analysis_prefix="relative_azy_velocity_slice",
+        #     velocity_profile=kep_profile,
+        #     do_normalization=True, min_normalization=1e-9,
+        # )
+        # render_modules_dic["vertical_shear_gradient"] = VerticalShearGradient(
+        #     model, ext_r=L_plan * 0.5 / aspect_xy, nx=1920, ny=1080,
+        #     ex=(1, 0, 0), ey=(0, 0, 1), center=((rin + rout) / 2, 0, 0),
+        #     analysis_folder=analysis_folder, analysis_prefix="vertical_shear_gradient_slice",
+        #     do_normalization=True, min_normalization=1e-9,
+        # )
+        # render_modules_dic["slice_dt_part"] = SliceDtPart(
+        #     model, ext_r=L_plan * 0.5 / aspect_xy, nx=1920, ny=1080,
+        #     ex=(1, 0, 0), ey=(0, 0, 1), center=((rin + rout) / 2, 0, 0),
+        #     analysis_folder=analysis_folder, analysis_prefix="dt_part_slice",
+        # )
+        render_modules_dic["column_particle_count"] = ColumnParticleCount(
+            model, ext_r=L_plan * 1.5, nx=1024, ny=1024,
+            ex=(1, 0, 0), ey=(0, 1, 0), center=(0, 0, 0),
+            analysis_folder=analysis_folder, analysis_prefix="particle_count",
+        )
+
+        #---------------------------------------------------------#
+        render_args_dic = {}    # store the default arguments for all the possible rendering functions
+        render_args_dic["column_density_plot_z"] = {
+            **face_on_render_kwargs,
+            "field_unit": "kg.m^-2",
+            "field_label": "$\\int \\rho \\, \\mathrm{{d}} z$",
+            "vmin": 1,
+            "vmax": 1e4,
+            "norm": "log",
+            **sink_params,
+        }
+        render_args_dic["column_density_plot_y"] = {
+            **face_on_render_kwargs,
+            "field_unit": "kg.m^-2",
+            "field_label": "$\\int \\rho \\, \\mathrm{{d}} y$",
+            "vmin": 1,
+            "vmax": 1e4,
+            "norm": "log",
+            **sink_params,
+        }
+        render_args_dic["slice_density_plot"] = {
+            **face_on_render_kwargs,
+            "field_unit": "kg.m^-3",
+            "field_label": "$\\rho$",
+            "vmin": 1e-10,
+            "vmax": 1e-6,
+            "norm": "log",
+            **sink_params,
+        }
+        render_args_dic["slice_vz_plot"] = {
+            **face_on_render_kwargs,
+            "field_unit": "m.s^-1",
+            "field_label": "$\\mathrm{v}_z$",
+            "cmap": "seismic",
+            "cmap_bad_color": "white",
+            "vmin": -300,
+            "vmax": 300,
+            **sink_params,
+        }
+        # render_args_dic["slice_diff_vtheta_profile"] = {
+        #     **face_on_render_kwargs,
+        #     "field_unit": "m.s^-1",
+        #     "field_label": "$\\mathrm{v}_{\\theta} - v_k$",
+        #     "cmap": "seismic",
+        #     "cmap_bad_color": "white",
+        #     "vmin": -300,
+        #     "vmax": 300,
+        #     **sink_params,
+        # }
+        # render_args_dic["vertical_shear_gradient"] = {
+        #     **face_on_render_kwargs,
+        #     "field_unit": "yr^-1",
+        #     "field_label": "${{\\partial R \\Omega}}/{{\\partial z}}$",
+        #     "cmap": "seismic",
+        #     "cmap_bad_color": "white",
+        #     "vmin": -1,
+        #     "vmax": 1,
+        #     **sink_params,
+        # }
+        # render_args_dic["slice_dt_part"] = {
+        #     **face_on_render_kwargs,
+        #     "field_unit": "year",
+        #     "field_label": "$\\Delta t$",
+        #     "vmin": 1e-4,
+        #     "vmax": 1,
+        #     "norm": "log",
+        #     "contour_list": [1e-4, 1e-3, 1e-2, 1e-1, 1],
+        #     **sink_params,
+        # }
+        render_args_dic["column_particle_count"] = {
+            **face_on_render_kwargs,
+            "field_unit": None,
+            "field_label": "$\\int \\frac{1}{h_\\mathrm{part}} \\, \\mathrm{{d}} z$",
+            "vmin": 1,
+            "vmax": 1e2,
+            "norm": "log",
+            "contour_list": [1, 10, 100, 1000],
+            **sink_params,
+        }
+
+        list_of_used_modules = [    # chosing the modules used during the analysis, remember to specify on_the_fly_analysis=True
+            "column_density_plot_z",
+            "column_density_plot_y",
+            #"slice_density_plot",
+            #"slice_vz_plot",
+            #"slice_diff_vtheta_profile",
+            #"vertical_shear_gradient",
+            #"slice_dt_part",
+            #"column_particle_count",
+        ]       
+
+        #---------------------------------------------------------#
+
+        def analysis(ianalysis, do_on_the_fly_analysis=True):
+            print(f"Analysis {ianalysis} at t = {model.get_time()}")
+            barycenter, disc_mass = shamrock.model_sph.analysisBarycenter(model=model).get_barycenter()
+            total_momentum = shamrock.model_sph.analysisTotalMomentum(model=model).get_total_momentum()
+            angular_momentum = shamrock.model_sph.analysisAngularMomentum(model=model).get_angular_momentum()
+            potential_energy = shamrock.model_sph.analysisEnergyPotential(model=model).get_potential_energy()
+            kinetic_energy = shamrock.model_sph.analysisEnergyKinetic(model=model).get_kinetic_energy()
+
+            print("@@@@@@@@ save analysis")
+            save_analysis_data("barycenter.json", "barycenter", barycenter, ianalysis)
+            save_analysis_data("disc_mass.json", "disc_mass", disc_mass, ianalysis)
+            save_analysis_data("total_momentum.json", "total_momentum", total_momentum, ianalysis)
+            save_analysis_data("angular_momentum.json", "angular_momentum", angular_momentum, ianalysis)
+            save_analysis_data("potential_energy.json", "potential_energy", potential_energy, ianalysis)
+            save_analysis_data("kinetic_energy.json", "kinetic_energy", kinetic_energy, ianalysis)
+
+
+            if do_on_the_fly_analysis:        # temporaire, je le laisse si jamais je veux copier à nouveau le dictionnaire d'analyse du script run_R1_disc_sink.py
+                for module_name in list_of_used_modules:
+                    module = render_modules_dic[module_name]
+                    module_arg = render_args_dic[module_name]
+                    module.analysis_save(ianalysis)
+
+        # %%
+        #------------------------------------------------#
+        ###### DUMP HANDLING
+
+        # must be after model creation (as rely on it) and before the simulation loop (as there is on the fly analysis)
+
+        dump_helper = shamrock.utils.dump.ShamrockDumpHandleHelper(model, dump_prefix)
+
+        def get_dump_name_vtk(i_dump):
+            return vtk_folder + f"{i_dump:05}" + ".vtk"
+        def get_dump_name(i_dump):
+            return dump_prefix + f"{i_dump:05}" + ".sham"
+
+
+        def get_last_dump():
+            import glob
+
+            res = glob.glob(dump_prefix + "*.sham")
+
+            num_max = -1
+
+            for f in res:
+                try:
+                    dump_num = int(f[len(dump_prefix) : -5])
+                    if dump_num > num_max:
+                        num_max = dump_num
+                except:
+                    pass
+
+            if num_max == -1:
+                return None
+            else:
+                return num_max
+
+        # def get_last_analysis():
+        #     import glob
+
+        #     res = glob.glob(analysis_folder + "*.npz")
+
+        #     num_max = -1
+
+        #     for f in res:
+        #         try:
+        #             dump_num = int(f[len(analysis_folder) : -4])
+        #             if dump_num > num_max:
+        #                 num_max = dump_num
+        #         except:
+        #             pass
+
+        #     if num_max == -1:
+        #         return None
+        #     else:
+        #         return num_max
+
+
+        # %%
+        # Run simulation
+        # ------------------------------------------
+
+        relaxed_dump_path = os.path.join(sim_folder, "relaxed_state.sham")
+
+        tdumps = [t0 + i * T * dt_analysis_in_T for i in range(1, N_analysis + 1)]
+        i_last_dump = get_last_dump()  # get the last dump index if it exists, otherwise None
+        # i_last_analysis = get_last_analysis()  # get the last analysis index if it exists, otherwise None
+
+        if i_last_dump is None:
+            model.load_from_dump(relaxed_dump_path)    # load the last dump if it exists, in this case the simulation will resume from the last dump found
+            model.set_field_value_lambda_f64_3("vxyz", pert_func)   # set the velocity perturbation chosen with the eps defined earlier
+            i_analysis = 0
+
+            save_profiles(0)
+            model.dump(get_dump_name(0))
+
+
+        else:
+            model.load_from_dump(get_dump_name(i_last_dump))  # load the last dump if it exists, in this case the simulation will resume from the last dump found
+            i_analysis = i_last_dump
+            t_restart = model.get_time()  # get the current time of the simulation, which is the time of the last dump loaded
+            tdumps = [t for t in tdumps if t > t_restart]  # update the list of times to dump the simulation state, only keep the times that are greater than the current time of the simulation
+
+
+        model.solver_logs_reset_cumulated_step_time()
+        # @@@ the solver have 2 coutners, one for the cumulated time of computation ...
+        model.solver_logs_reset_step_count()
+        # @@@ ... and another for the number of steps done since the last reset.
+        # @@@ Combination of the 2 allows to compute the average time per step since the last reset.
+        print(f"t(re)start = {model.get_time():.4f}, t0 = {t0:.4f}, i_analysis = {i_analysis}")
+        analysis(i_analysis, do_on_the_fly_analysis)
+
+
+
+        for t in tdumps:  # loop over the list of times to dump the simulation state
+            i_analysis += 1  # increment the dump index
+            model.evolve_until(t)  # evolve the simulation to the next time in the list
+
+            if i_analysis % save_dump_every == 0:  # save the dump every save_dump_every analyses
+                model.do_vtk_dump(get_dump_name_vtk(i_analysis), True)
+                model.dump(get_dump_name(i_analysis))  # dump the current state of the simulation to a file
+
+            
+            analysis(i_analysis, do_on_the_fly_analysis)  # do the analysis of the current state of the simulation
+            save_profiles(i_analysis)  # save the profile of density in z to a npz file
+        #------------------------------------------------#
+        ###### PLOT GENERATION (.png)
+        if do_on_the_fly_analysis:
+            for module_name in list_of_used_modules:
+                render_modules_dic[module_name].render_all(**render_args_dic[module_name])
     #------------------------------------------------#
-    ###### PLOT GENERATION (.png)
-    if do_on_the_fly_analysis:
-        for module_name in list_of_used_modules:
-            render_modules_dic[module_name].render_all(**render_args_dic[module_name])
-#------------------------------------------------#
